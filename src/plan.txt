@@ -1,0 +1,1271 @@
+---
+
+# 1. INTRODUCTION
+
+This document defines the technical architecture, runtime parameters, hardware controls, benchmarking methodology, concurrency profiling mechanisms, and evaluation standards required to build an internal Edge AI Benchmarking Tool.
+
+**The goal of this tool is to:**
+
+- Benchmark Vision, Audio, and LLM models
+- Evaluate performance across heterogeneous Android edge devices
+- Measure accelerator-level performance (NNAPI, GPU, QNN, etc.)
+- Analyze concurrency and scaling behavior
+- Provide reproducible, statistically valid metrics
+- Assist deployment decisions for production environments
+
+---
+
+# 2. SYSTEM OBJECTIVES
+
+The benchmarking platform must:
+
+### Support multiple model types:
+
+- Computer Vision (classification, detection, segmentation)
+- Audio (keyword spotting, ASR)
+- LLM (optional future extension)
+
+### Support multiple execution backends:
+
+- CPU (TFLite CPU, XNNPACK)
+- NNAPI
+- GPU Delegate
+- Qualcomm QNN (HTP, DSP, GPU)
+- Hexagon NN
+- MediaTek Neuron
+- Arm NN
+- Samsung ENN
+- Amlogic AML
+
+### Measure:
+
+- Latency (cold, warm)
+- Throughput (FPS / tokens per second)
+- Memory usage
+- Thermal behavior
+- Sustained performance degradation
+- Concurrency scaling
+- Initialization overhead
+- Quantization impact
+- Accuracy degradation vs baseline
+
+---
+
+# 3. HIGH-LEVEL ARCHITECTURE
+
+```mermaid
+flowchart TB
+
+%% =========================
+%% CLIENT LAYER
+%% =========================
+
+subgraph Client_Layer["Client Benchmark Layer"]
+A1["Android Benchmark App"]
+A2["iOS Benchmark App"]
+A3["Web Dashboard"]
+end
+
+%% =========================
+%% EXECUTION LAYER
+%% =========================
+
+subgraph Execution_Layer["On-Device Execution Layer"]
+B1["Model Loader"]
+B2["Preprocessing Pipeline"]
+B3["Inference Engine"]
+B4["Delegate Abstraction Layer"]
+B5["Concurrency Controller"]
+B6["Warmup Manager"]
+B7["Profiler & Metrics Collector"]
+end
+
+subgraph Delegates["Hardware Delegates"]
+D1["CPU Interpreter"]
+D2["GPU Delegate"]
+D3["NNAPI Delegate"]
+end
+
+%% =========================
+%% CLOUD CONTROL PLANE
+%% =========================
+
+subgraph Cloud_Control["Cloud Control Plane"]
+C1["Firebase Auth"]
+C2["Firestore"]
+C3["Cloud Functions"]
+C4["BigQuery"]
+C5["Storage Bucket"]
+end
+
+%% =========================
+%% CI/CD PIPELINE
+%% =========================
+
+subgraph CICD["CI/CD Benchmarking Pipeline"]
+E1["GitHub / GitLab CI"]
+E2["Build Benchmark APK/IPA"]
+E3["Firebase Test Lab"]
+E4["Automated Benchmark Runner"]
+E5["Regression Detection Engine"]
+end
+
+%% =========================
+%% DEVICE MATRIX
+%% =========================
+
+subgraph Device_Matrix["Device Benchmark Matrix"]
+F1["Low-End ARM Device"]
+F2["Mid-Range Device"]
+F3["High-End Flagship"]
+F4["Android Emulator (AVD)"]
+end
+
+%% =========================
+%% DATA FLOW CONNECTIONS
+%% =========================
+
+A1 --> B1
+A2 --> B1
+A3 --> C2
+
+B1 --> B2
+B2 --> B3
+B3 --> B4
+B4 --> D1
+B4 --> D2
+B4 --> D3
+
+B3 --> B6
+B3 --> B5
+B5 --> B7
+B7 --> C2
+
+C2 --> C4
+C3 --> C2
+C1 --> A1
+C1 --> A2
+
+%% CI/CD Flow
+E1 --> E2
+E2 --> E3
+E3 --> E4
+E4 --> C2
+C4 --> E5
+E5 --> E1
+
+%% Device Testing Flow
+E3 --> F1
+E3 --> F2
+E3 --> F3
+E3 --> F4
+
+%% Analytics Loop
+C4 --> A3
+```
+
+**Architecture Overview:**
+
+```
+Mobile Benchmark App (Android)
+|
+|– Model Runner Core (TFLite / ONNX Runtime / vLLM)
+|
+|– Delegate Abstraction Layer
+|   |
+|   |– CPU Backend
+|   |– NNAPI
+|   |– GPU Delegate
+|   |– QNN / DSP / HTP
+|   |– Vendor SDKs
+|
+|– Concurrency Engine
+|– Metrics Collector
+|– Device Profiler
+|– Result Uploader (Firebase / Backend API)
+```
+
+---
+
+# 4. BENCHMARK CONFIGURATION MODEL
+
+Every benchmark execution must be driven by a structured configuration object.
+
+### BenchmarkConfig:
+
+- `model_id`
+- `model_version`
+- `precision`: FP32 | FP16 | INT8 | INT4
+- `accelerator`: CPU | NNAPI | GPU | QNN_HTP | etc
+- `execution_preference`: DEFAULT | FAST_SINGLE_ANSWER | SUSTAINED | LOW_POWER
+- `warmup_iterations`
+- `measured_iterations`
+- `batch_size`
+- `concurrency_level`
+- `sustained_test_duration_seconds`
+- `limit_initialization_time` (boolean)
+- `high_precision_gpu_mode` (boolean)
+- `disable_int16` (boolean)
+- `check_ram_constraints` (boolean)
+- `seed` (for deterministic tasks)
+
+---
+
+# 5. RUNTIME PARAMETERS (LLM SUPPORT – FUTURE EXTENSION)
+
+If LLM support is added:
+
+- `temperature` (0.0 for deterministic benchmarks)
+- `top_p` (1.0 for objective tasks)
+- `max_tokens`
+- `system_prompt_template`
+- `few_shot_examples_count`
+- `streaming_enabled` (true/false)
+
+<aside>
+**For benchmark mode:**
+
+- temperature must be 0.0
+- fixed seed required
+- no dynamic sampling
+- fixed prompt template
+</aside>
+
+---
+
+# 6. PERFORMANCE METRICS
+
+## 6.1 Latency Metrics
+
+- Cold Start Latency
+- Warm Latency
+- P50, P90, P99 Latency
+- Time to First Token (LLM)
+
+## 6.2 Throughput Metrics
+
+- FPS (frames per second)
+- Inferences per second
+- Tokens per second (LLM)
+
+## 6.3 Initialization Metrics
+
+- Model load time
+- Delegate initialization time
+- Memory allocation time
+
+## 6.4 Memory Metrics
+
+- Peak RAM usage
+- Average RAM usage
+- GPU memory usage
+- NPU memory usage (if accessible)
+
+## 6.5 Thermal Metrics
+
+- Surface temperature (if available)
+- SoC temperature
+- Thermal throttling detection
+- FPS degradation over time
+
+## 6.6 Sustained Performance Metrics
+
+- 5-minute stress test
+- 10-minute sustained test
+- FPS decay slope
+- CPU frequency scaling behavior
+- NPU throttling detection
+
+## 6.7 Accuracy Metrics
+
+- Top-1 / Top-5 accuracy (classification)
+- mAP (detection)
+- Word Error Rate (audio)
+- Accuracy delta (quantized vs FP32 baseline)
+
+---
+
+# 7. CONCURRENCY & SCALING BENCHMARKING
+
+**Concurrency is a known production issue.**
+
+The benchmarking tool must simulate deployment scenarios.
+
+## 7.1 Concurrency Modes
+
+- Single-threaded inference
+- Multi-threaded inference
+- Parallel model instances
+- Batched inference
+- Mixed workload mode
+
+## 7.2 Parameters to Vary
+
+- **Batch size:** 1, 4, 8, 16, 32
+- **Concurrent requests:** 1, 2, 4, 8
+- Thread pool size
+- CPU affinity
+
+## 7.3 Metrics Under Concurrency
+
+- Throughput scaling curve
+- Latency increase per concurrency level
+- P99 latency under load
+- OOM detection
+- GPU saturation threshold
+- NPU queue delay
+- Context switching overhead
+
+## 7.4 Key Concurrency Issues to Detect
+
+- Memory contention
+- Delegate fallback under load
+- Thread starvation
+- Thermal throttling due to parallel execution
+- Lock contention inside inference runtime
+
+---
+
+# 8. HARDWARE ENVIRONMENT CONTROL
+
+## 8.1 Warmup Protocol
+
+- Minimum 5–20 dummy inferences
+- GPU memory pre-allocation
+- Delegate stabilization
+
+## 8.2 Environment Logging
+
+Store:
+
+- Android version
+- Kernel version
+- SoC model
+- GPU model
+- NPU driver version
+- NNAPI version
+- QNN version
+- Thermal policy
+- Power mode
+
+## 8.3 Device Capability Detection
+
+Auto-detect:
+
+- Available delegates
+- Supported precisions
+- INT8 support
+- FP16 support
+- RAM availability
+- Sustained performance mode availability
+
+---
+
+# 9. EXECUTION PREFERENCES
+
+Must support:
+
+- Default preference
+- Fast Single Answer (min latency)
+- Sustained Speed (thermal safe)
+- Low Power mode
+
+Additionally:
+
+- Limit Max Initialization Time
+- GPU Delegate High Precision Mode
+- Disable INT16 tests
+- Check RAM Constraints
+- Recommended Performance Settings toggle
+
+---
+
+# 10. STATISTICAL RIGOR
+
+For every benchmark:
+
+**Store full distribution:**
+
+- Mean
+- Median
+- Std deviation
+- P50
+- P90
+- P99
+- Min / Max
+
+<aside>
+**⚠️ Single-run reporting is not acceptable.**
+
+Minimum measured iterations: 30+
+
+</aside>
+
+---
+
+# 11. DATA STORAGE & RESULT MANAGEMENT
+
+Each benchmark run must store:
+
+- BenchmarkConfig snapshot
+- Device metadata
+- Full metrics distribution
+- Thermal trace (time series)
+- Memory trace
+- Delegate success/failure logs
+
+**Firebase may be used for:**
+
+- Result logging
+- Configuration push
+- Model registry
+- Device metadata storage
+
+---
+
+# 12. MODEL MANAGEMENT
+
+- Versioned model storage
+- SHA verification
+- Precision tagging
+- Backend compatibility tagging
+- Dataset version association
+
+---
+
+# 13. DEPLOYMENT RECOMMENDATION ENGINE (FUTURE)
+
+Based on benchmarking history:
+
+**The tool should recommend:**
+
+- Optimal backend per device
+- Optimal precision
+- Safe concurrency level
+- Sustained-safe configuration
+- Whether cloud inference is preferable
+
+---
+
+# 14. DEVELOPMENT PHASES
+
+1. **Phase 1:** Core TFLite runner + CPU baseline
+2. **Phase 2:** Delegate integration (NNAPI, GPU, QNN, etc.)
+3. **Phase 3:** Thermal + sustained performance profiler
+4. **Phase 4:** Concurrency engine
+5. **Phase 5:** Statistical analytics + distribution storage
+6. **Phase 6:** Optimization recommendation engine
+
+---
+
+# 15. WEB BENCHMARKING ENGINE ARCHITECTURE
+
+The Web Benchmarking Engine extends the Edge AI Benchmarking Tool to browser environments, enabling in-browser inference evaluation across desktop and mobile browsers.
+
+This ensures cross-runtime parity between:
+
+- Android Native
+- iOS Native
+- Browser (Desktop)
+- Browser (Mobile)
+
+The Web Engine is treated as a first-class execution runtime, not merely a dashboard.
+
+---
+
+## 16.1 Objectives
+
+The Web Benchmarking Engine must:
+
+- Benchmark ONNX / TFLite / TF.js models inside browser
+- Support WebGPU, WebGL, and WASM backends
+- Measure latency, throughput, and memory
+- Simulate concurrency using Web Workers
+- Detect browser throttling behavior
+- Maintain statistical rigor equivalent to Android benchmarks
+- Upload structured results to Firestore / BigQuery
+- Enable CI-based automated browser benchmarking
+
+---
+
+## 16.2 High-Level Web Architecture
+
+```
+Browser Benchmark App
+|
+|– Capability Detector
+|– Model Loader
+|– Runtime Abstraction Layer
+|   |
+|   |– WebGPU Backend
+|   |– WebGL Backend
+|   |– WASM Backend
+|
+|– Concurrency Engine (Web Workers)
+|– Warmup Manager
+|– Browser Profiler
+|– Result Uploader (Firebase)
+```
+
+---
+
+## 16.3 Supported Browser Backends
+
+### Backend Selection Priority:
+
+1. WebGPU (if available)
+2. WebGL2
+3. WASM + SIMD
+4. WASM (fallback)
+
+The selected backend must be recorded in benchmark metadata.
+
+---
+
+## 16.4 Browser Capability Detection
+
+The system must log:
+
+- Browser name and version
+- OS
+- GPU renderer string
+- WebGPU availability
+- WebGL version
+- WASM SIMD support
+- SharedArrayBuffer support
+- Device memory (navigator.deviceMemory)
+- Hardware concurrency (logical cores)
+
+This metadata must be stored alongside benchmark results.
+
+---
+
+## 16.5 Web Benchmark Configuration Model
+
+Extend `BenchmarkConfig` with:
+
+- `web_backend`: WEBGPU | WEBGL | WASM
+- `worker_count`
+- `use_simd`
+- `visibility_guard_enabled`
+- `fixed_duration_mode`
+- `duration_seconds`
+- `webgl_high_precision_mode`
+- `disable_background_execution`
+
+All statistical requirements from Section 10 apply.
+
+Minimum iterations: 30+
+
+---
+
+## 16.6 Concurrency in Browser
+
+Concurrency is implemented using:
+
+- Web Workers
+- SharedArrayBuffer (if enabled)
+- Worker Pool Controller
+
+Supported Modes:
+
+- Single Worker
+- Multi-worker parallel inference
+- Saturation test mode
+- Fixed-duration stress test
+
+Metrics under load:
+
+- Latency per worker
+- Aggregate throughput
+- Event loop lag
+- Memory growth
+- Backend fallback events
+
+---
+
+## 16.7 Warmup & Stabilization (Web)
+
+Required due to:
+
+- JIT compilation
+- WASM instantiation
+- WebGPU shader compilation
+- GPU pipeline initialization
+
+Protocol:
+
+- 5–20 warmup iterations
+- Discard warmup metrics
+- Begin measured window
+- Store full latency distribution
+
+---
+
+## 16.8 Web Performance Metrics
+
+### Latency
+
+- Cold start latency
+- Warm latency
+- P50 / P90 / P99
+- Time to First Token (if LLM enabled)
+
+### Throughput
+
+- FPS
+- Inferences per second
+- Tokens per second
+
+### Memory
+
+- JS heap usage
+- WASM memory
+- WebGPU memory (if accessible)
+
+### Stability
+
+- Background throttling detection
+- Visibility state changes
+- Frame timing irregularities
+
+Note: Thermal metrics are not accessible in browser environments.
+
+---
+
+## 16.9 Background Throttling Detection
+
+Browsers throttle:
+
+- Hidden tabs
+- Battery saver mode
+- Inactive windows
+
+The system must:
+
+- Monitor `document.visibilityState`
+- Detect latency spikes
+- Flag runs as “Non-Deterministic” if throttled
+
+Such runs must not be used for regression baselines.
+
+---
+
+## 16.10 Security & Model Protection (Web)
+
+Models must be:
+
+- Versioned
+- SHA-verified
+- Delivered via signed URLs
+- Time-limited
+- Optionally encrypted
+
+Security mechanisms:
+
+- CORS restrictions
+- CDN caching
+- Token-gated model access
+- Obfuscated loader logic
+
+---
+
+## 16.11 Web Deployment Architecture
+
+Web Benchmark App must be deployed via:
+
+- CDN (Firebase Hosting / Cloudflare)
+- Versioned releases
+- Cache invalidation policy
+- Feature flagging for backend enablement
+
+Deployment flow:
+
+1. CI builds web app bundle
+2. Deploy to CDN
+3. Link model version
+4. Activate feature flags
+5. Monitor performance telemetry
+
+---
+
+## 16.12 Web CI/CD Automation
+
+Automated browser benchmarking must support:
+
+- Headless Chrome
+- Playwright / Puppeteer
+- Lighthouse performance audits
+
+Pipeline:
+
+1. Launch browser
+2. Load benchmark page
+3. Execute automated test
+4. Capture metrics
+5. Upload results
+6. Compare against baseline
+7. Fail pipeline on regression
+
+---
+
+## 16.13 Data Storage & Cross-Platform Parity
+
+Web benchmark results must follow the same schema as Android.
+
+Each run must store:
+
+- BenchmarkConfig snapshot
+- Browser metadata
+- Backend used
+- Full latency distribution
+- Memory trace
+- Concurrency level
+- Timestamp
+- Build version
+
+BigQuery must allow:
+
+- Cross-runtime comparison
+- Backend ranking
+- Regression detection
+- Browser segmentation analysis
+
+---
+
+## 16.14 Cross-Platform Analytics Guarantee
+
+The benchmarking platform must maintain parity across:
+
+- Android Native
+- iOS Native
+- Browser WebGPU
+- Browser WebGL
+- Browser WASM
+
+This enables:
+
+- Hardware segmentation
+- Runtime comparison
+- Accelerator efficiency analysis
+- Production-safe deployment decisions
+
+---
+
+# Future Scope: Multi-Model Concurrent Benchmarking (2–5 Models)
+
+## 🚀 Multi-Model Execution Mode
+
+### Objective
+
+Enable benchmarking of **2–5 models running simultaneously on the same device** to simulate real-world production conditions.
+
+Modern mobile and edge applications rarely run a single model in isolation. Typical production pipelines involve:
+
+- Object Detection + OCR
+- Face Detection + Liveness
+- Wake Word + ASR
+- Vision Encoder + LLM
+- Tracking + Segmentation
+
+Single-model benchmarks are insufficient for production readiness validation.
+
+---
+
+## 🏗 Architecture Add-on: Model Orchestrator
+
+```mermaid
+flowchart TD
+A["Model Orchestrator"] --> B1["Model 1 Instance"]
+A --> B2["Model 2 Instance"]
+A --> B3["Model 3 Instance"]
+A --> B4["Model 4 Instance"]
+A --> B5["Model 5 Instance"]
+
+B1 --> C["Shared Resource Monitor"]
+B2 --> C
+B3 --> C
+B4 --> C
+B5 --> C
+
+C --> D["Contention & Interference Metrics"]
+```
+
+---
+
+## 🧠 Execution Modes
+
+### 1️⃣ Sequential Mode
+
+- Models executed back-to-back
+- Measures cumulative latency impact
+- Used for pipeline-style inference
+
+### 2️⃣ Parallel Mode
+
+- Models executed concurrently
+- Independent threads / workers
+- Shared GPU queue analysis
+
+### 3️⃣ Priority-Based Mode
+
+- Assign priority levels per model
+- Critical models get scheduling preference
+- Measures preemption impact
+
+### 4️⃣ Resource-Partitioned Mode
+
+- Limit memory per model instance
+- Thread pool isolation
+- GPU command queue separation (where possible)
+
+---
+
+## 📊 Additional Metrics (Multi-Model Mode)
+
+- Cross-model latency degradation (%)
+- GPU queue wait time
+- Memory contention spikes
+- Thermal escalation rate
+- Throughput drop under concurrency
+- Delegate reinitialization frequency
+- OOM occurrence rate
+
+---
+
+## 🛠 Android Implementation Add-on
+
+### Strategy
+
+- Multiple Interpreter instances
+- Delegate pooling strategy
+- Thread pool per model
+- GPU context reuse vs isolation experiments
+
+### Concurrency Pseudocode
+
+```kotlin
+val modelPool = listOf(model1, model2, model3)
+
+coroutineScope {
+    modelPool.map { model ->
+        async(dispatcher) {
+            model.run(input)
+        }
+    }.awaitAll()
+}
+```
+
+---
+
+## 🍎 NEW SECTION: iOS Native Benchmarking Support
+
+### Supported Runtimes
+
+- CoreML
+- Metal Performance Shaders (MPS)
+- BNNS (CPU)
+- ONNX Runtime iOS
+- TensorFlow Lite iOS
+
+---
+
+## iOS Execution Flow
+
+```mermaid
+flowchart TD
+A["Benchmark Config"] --> B["Model Loader (.mlmodel / ONNX / TFLite)"]
+B --> C["Runtime Selector"]
+C --> D["CoreML"]
+C --> E["Metal (MPS)"]
+C --> F["CPU (BNNS)"]
+D --> G["Warmup"]
+E --> G
+F --> G
+G --> H["Measured Runs"]
+H --> I["Metrics Collection"]
+```
+
+---
+
+## iOS Concurrency Strategy
+
+- GCD (Grand Central Dispatch)
+- Swift async/await
+- Dedicated Metal command queues
+- Separate CoreML model instances
+- Memory guardrails per model
+
+---
+
+## iOS Metrics Collection
+
+- Execution time (`mach_absolute_time`)
+- Memory footprint
+- GPU occupancy
+- Energy impact (Xcode Instruments)
+- Thermal state
+- Metal command buffer wait time
+
+---
+
+## 🍎 iOS Multi-Model Strategy
+
+- Multiple CoreML model instances
+- Separate Metal command buffers
+- Independent dispatch queues
+- Shared resource contention measurement
+
+---
+
+- Run 3-model concurrency test
+- Run 5-model stress test
+- Compare degradation thresholds:
+    - 15% latency increase → Warning
+    - 25% latency increase → Fail
+    - OOM → Immediate Fail
+
+---
+
+## Detailed Execution Architecture (Mobile + Web Runtime Comparison)
+
+```mermaid
+graph TB
+
+subgraph "Mobile Runtime"
+M1["Benchmark Config"] --> M2["Model Loader"]
+M2 --> M3["Delegate Layer"]
+M3 --> M4["CPU"]
+M3 --> M5["GPU"]
+M3 --> M6["NNAPI"]
+M3 --> M7["QNN / DSP"]
+M4 --> M8["Inference Execution"]
+M5 --> M8
+M6 --> M8
+M7 --> M8
+M8 --> M9["Metrics Collector"]
+end
+
+subgraph "Web Runtime"
+W1["Benchmark Config"] --> W2["Capability Detector"]
+W2 --> W3["Model Loader"]
+W3 --> W4["Backend Selector"]
+W4 --> W5["WebGPU"]
+W4 --> W6["WebGL"]
+W4 --> W7["WASM"]
+W5 --> W8["Inference Execution"]
+W6 --> W8
+W7 --> W8
+W8 --> W9["Web Workers Pool"]
+W9 --> W10["Metrics Collector"]
+end
+
+M9 --> C1["Unified Result Schema"]
+W10 --> C1
+C1 --> C2["Firestore"]
+C2 --> C3["BigQuery Analytics"]
+```
+
+## Full System Architecture Diagram (Mobile + Web + Cloud + CI/CD)
+
+```mermaid
+flowchart TB
+
+%% =========================
+%% CLIENT LAYER
+%% =========================
+
+subgraph Client_Layer["Client Benchmark Layer"]
+A1["Android Benchmark App"]
+A2["iOS Benchmark App"]
+A3["Web Benchmark App (Browser)"]
+A4["Web Analytics Dashboard"]
+end
+
+%% =========================
+%% EXECUTION LAYER (MOBILE)
+%% =========================
+
+subgraph Execution_Mobile["On-Device Execution Layer (Mobile)"]
+B1["Model Loader"]
+B2["Preprocessing Pipeline"]
+B3["Inference Engine"]
+B4["Delegate Abstraction Layer"]
+B5["Concurrency Controller"]
+B6["Warmup Manager"]
+B7["Profiler & Metrics Collector"]
+end
+
+subgraph Delegates["Mobile Hardware Delegates"]
+D1["CPU Interpreter"]
+D2["GPU Delegate"]
+D3["NNAPI Delegate"]
+D4["QNN / DSP / HTP"]
+end
+
+%% =========================
+%% EXECUTION LAYER (WEB)
+%% =========================
+
+subgraph Execution_Web["Browser Execution Layer"]
+W1["Capability Detector"]
+W2["Model Loader"]
+W3["Runtime Abstraction Layer"]
+W4["Web Workers Concurrency Engine"]
+W5["Warmup Manager"]
+W6["Browser Profiler"]
+W7["Metrics Collector"]
+end
+
+subgraph Web_Backends["Browser Backends"]
+WB1["WebGPU"]
+WB2["WebGL"]
+WB3["WASM + SIMD"]
+end
+
+%% =========================
+%% CLOUD CONTROL PLANE
+%% =========================
+
+subgraph Cloud_Control["Cloud Control Plane"]
+C1["Firebase Auth"]
+C2["Firestore"]
+C3["Cloud Functions"]
+C4["BigQuery"]
+C5["Storage Bucket / CDN"]
+end
+
+%% =========================
+%% CI/CD PIPELINE
+%% =========================
+
+subgraph CICD["CI/CD Benchmarking Pipeline"]
+E1["GitHub / GitLab CI"]
+E2["Build Mobile Apps"]
+E3["Firebase Test Lab"]
+E4["Automated Benchmark Runner"]
+E5["Headless Browser (Playwright)"]
+E6["Regression Detection Engine"]
+end
+
+%% =========================
+%% DATA FLOW
+%% =========================
+
+A1 --> B1
+A2 --> B1
+B1 --> B2 --> B3 --> B4
+B4 --> D1
+B4 --> D2
+B4 --> D3
+B4 --> D4
+B3 --> B6
+B3 --> B5
+B5 --> B7
+B7 --> C2
+
+A3 --> W1
+W1 --> W2 --> W3
+W3 --> WB1
+W3 --> WB2
+W3 --> WB3
+W3 --> W4
+W4 --> W5
+W5 --> W6
+W6 --> W7
+W7 --> C2
+
+C2 --> C4
+C5 --> B1
+C5 --> W2
+
+C4 --> A4
+
+%% CI/CD
+E1 --> E2
+E2 --> E3 --> E4 --> C2
+E1 --> E5 --> C2
+C4 --> E6
+E6 --> E1
+```
+
+## Unified Benchmark Execution Flow (Mobile + Web)
+
+```mermaid
+flowchart TD
+
+A["Start Benchmark"] --> B["Load BenchmarkConfig"]
+B --> C["Validate Configuration"]
+C --> D{"Platform?"}
+
+D -- Mobile --> E1["Detect Device Capabilities"]
+E1 --> F1["Select Available Delegates"]
+F1 --> G1["Load Model"]
+G1 --> H1["Initialize Delegate"]
+H1 --> I1["Warmup (5-20 runs)"]
+I1 --> J1["Run Measured Iterations (30+)"]
+J1 --> K1["Collect Metrics"]
+
+D -- Web --> E2["Detect Browser Capabilities"]
+E2 --> F2["Select Backend (WebGPU/WebGL/WASM)"]
+F2 --> G2["Load Model from CDN"]
+G2 --> H2["Initialize Runtime"]
+H2 --> I2["Warmup (5-20 runs)"]
+I2 --> J2["Run via Web Workers"]
+J2 --> K2["Collect Metrics"]
+
+K1 --> L["Store Distribution (Mean, P50, P99, StdDev)"]
+K2 --> L
+L --> M["Upload to Firestore"]
+M --> N["Aggregate in BigQuery"]
+N --> O["Regression Detection"]
+O --> P["Deployment Recommendation Engine"]
+```
+
+## Document Structure
+
+- [Introduction](https://www.notion.so/31378ca0ce5280c0a79dd2997f9bc8ea?pvs=21)
+- [Core Vision Benchmarks](https://www.notion.so/31378ca0ce5280cdb8a5db139a3bf255?pvs=21)
+- [Core Audio Benchmarks](https://www.notion.so/31378ca0ce5280e38c0cdb6ca13ada81?pvs=21)
+- [Core LLM Benchmarks](https://www.notion.so/31378ca0ce5280978709c9b1f3f2a8ac?pvs=21)
+- [Runtime Parameters](https://www.notion.so/31378ca0ce52803b835df2bcc03f584f?pvs=21)
+- [Metrics to Capture](https://www.notion.so/31378ca0ce528086be3ac85191e003b9?pvs=21)
+- [Concurrency & Scaling Tests](https://www.notion.so/31378ca0ce5280c5a128d5c9fe990b66?pvs=21)
+- [Hardware Environment Control](https://www.notion.so/31378ca0ce5280eca53aeb7710dca15d?pvs=21)
+- [Execution Preferences](https://www.notion.so/31378ca0ce5280c499ded8c3c740e16d?pvs=21)
+- [Statistical Rigor](https://www.notion.so/31378ca0ce5280728857e681d12824e4?pvs=21)
+- [Data Storage & Result Management](https://www.notion.so/31378ca0ce52808d9482d058dd284bdf?pvs=21)
+- [Model Management](https://www.notion.so/31378ca0ce5280f98661e439f4fc91b7?pvs=21)
+- [Deployment Recommendation Engine](https://www.notion.so/31378ca0ce52809d8e5bfbcb4a10ef03?pvs=21)
+- [Development Phases](https://www.notion.so/31378ca0ce5280c39eb4ca3eb67ac9cb?pvs=21)
+- [Conclusion](https://www.notion.so/31378ca0ce52806b96aeecc0327a546a?pvs=21)
+- [System Architecture Diagram](https://www.notion.so/31378ca0ce52809499acd7de61bdf620?pvs=21)
+- [Benchmark Execution Flow](https://www.notion.so/31378ca0ce52800faee9fa9ce53c48a1?pvs=21)
+- [Full System Architecture Diagram](https://www.notion.so/Edge-AI-Benchmarking-Tool-31378ca0ce52803ca0e1d909ee0760e9?pvs=21)
+- [Unified Benchmarking Execution Flow](https://www.notion.so/Edge-AI-Benchmarking-Tool-31378ca0ce52803ca0e1d909ee0760e9?pvs=21)
+
+# Edge AI Benchmarking Platform – V2 Architecture
+
+After Future Scope Addition:
+ 
+
+```mermaid
+flowchart TB
+
+%% =====================================================
+%% LAYER 1 — CLIENT
+%% =====================================================
+
+subgraph L1["Client Layer"]
+    A1["Android App"]
+    A2["iOS App"]
+    A3["Web Console"]
+    A4["CI Runner"]
+end
+
+%% =====================================================
+%% LAYER 2 — CONFIG & ORCHESTRATION
+%% =====================================================
+
+subgraph L2["Configuration & Orchestration"]
+    B1["Config Manager"]
+    B2["Model Orchestrator"]
+    B3["Execution Mode Selector"]
+    B4["Concurrency Manager"]
+end
+
+%% =====================================================
+%% LAYER 3 — CONCURRENT MODEL INSTANCES
+%% =====================================================
+
+subgraph L3["Concurrent Model Instances (2–5)"]
+    C1["Model 1"]
+    C2["Model 2"]
+    C3["Model 3"]
+    C4["Model 4"]
+    C5["Model 5"]
+end
+
+%% =====================================================
+%% LAYER 4 — PLATFORM RUNTIME
+%% =====================================================
+
+subgraph L4["Platform Runtime"]
+    D1["Android Runtime"]
+    D2["iOS Runtime"]
+    D3["Web Runtime"]
+end
+
+%% =====================================================
+%% LAYER 5 — HARDWARE ACCELERATION
+%% =====================================================
+
+subgraph L5["Hardware Layer"]
+    E1["CPU"]
+    E2["GPU"]
+    E3["NPU / DSP"]
+    E4["Neural Engine"]
+end
+
+%% =====================================================
+%% LAYER 6 — MONITORING
+%% =====================================================
+
+subgraph L6["Monitoring & Contention Analysis"]
+    F1["Latency Profiler"]
+    F2["Memory Monitor"]
+    F3["GPU Queue Monitor"]
+    F4["Thermal Monitor"]
+end
+
+%% =====================================================
+%% LAYER 7 — CLOUD & ANALYTICS
+%% =====================================================
+
+subgraph L7["Cloud Intelligence"]
+    G1["Result Store"]
+    G2["Analytics Engine"]
+    G3["Regression Detector"]
+    G4["Dashboard"]
+end
+
+%% =====================================================
+%% FLOW
+%% =====================================================
+
+A1 --> B1
+A2 --> B1
+A3 --> B1
+A4 --> B1
+
+B1 --> B2 --> B3 --> B4
+
+B4 --> C1
+B4 --> C2
+B4 --> C3
+B4 --> C4
+B4 --> C5
+
+C1 --> D1
+C2 --> D2
+C3 --> D3
+C4 --> D1
+C5 --> D2
+
+D1 --> E1
+D1 --> E2
+D1 --> E3
+D2 --> E2
+D2 --> E4
+D3 --> E1
+D3 --> E2
+
+E1 --> F1
+E2 --> F1
+E3 --> F1
+E4 --> F1
+
+F1 --> F2 --> F3 --> F4
+
+F4 --> G1 --> G2 --> G3 --> G4
+```
